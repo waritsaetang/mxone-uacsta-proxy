@@ -1,0 +1,18 @@
+{
+  "phones": [
+    {
+      "name": "mitel-6900-desk-1",
+      "url": "http://192.0.2.10/trunk-state",
+      "method": "POST",
+      "timeout": 3.0,
+      "enabled": true
+    },
+    {
+      "name": "mitel-6900-action-uri",
+      "url": "http://192.0.2.11/action?trunk={trunk_id}&state={status}",
+      "method": "GET",
+      "timeout": 3.0,
+      "enabled": true
+    }
+  ]
+}

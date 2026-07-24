@@ -1,36 +1,158 @@
-# MX-ONE uaCSTA Proxy
+# Flexcom MX-ONE CSTA Proxy
 
-Python-based CSTA client/proxy for Mitel MX-ONE trunk monitoring and Mitel 6900 phone status integration.
+Windows-deployable Python application for Mitel MX-ONE CSTA trunk monitoring and Mitel 6900 SIP phone lamp updates.
 
-## Status
-- Phase 1: CSTA communication with MX-ONE - complete
-- Phase 2: Phone integration test - complete
-- Phase 3: Trunk state manager and multi-terminal broadcast - in progress
+Publisher: Flexcom Co., Ltd.  
+Company: บริษัท เฟล็กซ์คอม จำกัด
 
-## Key Protocol Finding
-MX-ONE CSTA TCP framing:
+## Architecture
 
 ```text
-4-byte big-endian Length
-4-byte ASCII InvokeID
-UTF-8 XML
+MITEL SIP Phone <--> CSTA Proxy <--> MX-ONE
 ```
 
-Important:
+The CSTA packet framing must remain:
 
 ```python
 packet = (len(body) + 4).to_bytes(4, "big") + body
 ```
 
-The Length field includes the 4-byte Length field itself.
+## Build
 
-## Main References
-Read these first:
-1. `PROJECT_SPEC.md`
-2. `MXONE_CSTA_REVERSE_ENGINEERING.md`
-3. `ARCHITECTURE.md`
-4. `TODO.md`
+Build on Windows:
 
-## Suggested Codex Instruction
-Read `README.md`, `PROJECT_SPEC.md`, and `MXONE_CSTA_REVERSE_ENGINEERING.md` before modifying code.
-Do not change protocol behavior unless it matches the reverse-engineered packet capture behavior.
+```bat
+build.bat
+```
+
+Create the installer:
+
+```bat
+package_installer.bat
+```
+
+Installer output:
+
+```text
+installer\Output\Flexcom_MXONE_CSTA_Proxy_Setup.exe
+```
+
+Create the enterprise MSI installer with WiX Toolset v3.11:
+
+```bat
+package_msi_wix.bat
+```
+
+MSI output:
+
+```text
+installer\Output\Flexcom_MXONE_CSTA_Proxy.msi
+```
+
+## Install
+
+Run `Flexcom_MXONE_CSTA_Proxy_Setup.exe` as Administrator.
+
+The installer asks only for:
+
+- MX-ONE IP Address
+- MX-ONE CSTA Port, default `8882`
+- SIP Listen Port, default `5060`
+
+It installs files under:
+
+```text
+C:\Program Files\Flexcom\MXONE CSTA Proxy
+```
+
+For MSI deployment, pass configuration as public properties:
+
+```bat
+msiexec /i installer\Output\Flexcom_MXONE_CSTA_Proxy.msi MXONE_HOST=192.168.9.37 MXONE_CSTA_PORT=8882 SIP_LISTEN_PORT=5060
+```
+
+Silent MSI deployment:
+
+```bat
+msiexec /i installer\Output\Flexcom_MXONE_CSTA_Proxy.msi /qn MXONE_HOST=192.168.9.37 MXONE_CSTA_PORT=8882 SIP_LISTEN_PORT=5060 START_SERVICE=1
+```
+
+## Uninstall
+
+Use Windows Apps & Features, or Start Menu:
+
+```text
+Flexcom MX-ONE CSTA Proxy -> Uninstall
+```
+
+The uninstaller stops and removes the Windows Service.
+
+## Configure
+
+Use Start Menu:
+
+```text
+Flexcom MX-ONE CSTA Proxy -> Configure
+```
+
+The configuration tool edits:
+
+- MX-ONE IP Address
+- MX-ONE CSTA Port
+- SIP Listen Port
+
+The customer does not need to edit YAML manually.
+
+## Service Operation
+
+Service name:
+
+```text
+FlexcomMxoneCstaProxy
+```
+
+Manual commands from the install folder:
+
+```bat
+mxone-csta-proxy.exe --install-service
+mxone-csta-proxy.exe --uninstall-service
+mxone-csta-proxy.exe --start
+mxone-csta-proxy.exe --stop
+mxone-csta-proxy.exe --restart
+mxone-csta-proxy.exe --run-console
+```
+
+## Logs
+
+Default log file:
+
+```text
+logs\proxy.log
+```
+
+Default rotation:
+
+- 20 MB max file size
+- 10 backup files
+
+Use Start Menu:
+
+```text
+Flexcom MX-ONE CSTA Proxy -> View Log
+```
+
+## Diagnostic
+
+Run:
+
+```bat
+mxone-csta-proxy.exe --diagnostic
+```
+
+The diagnostic checks:
+
+- TCP connection to MX-ONE
+- CSTA SystemRegister
+- RequestSystemStatus
+- SIP UDP listener binding
+- SIP TCP listener binding

@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Flexcom MX-ONE CSTA Proxy"
+    Language="1033"
+    Version="1.0.0"
+    Manufacturer="Flexcom Co., Ltd."
+    UpgradeCode="5C9218F7-8118-4E47-B710-33E6B117646A">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perMachine"
+      Platform="x64"
+      Description="Mitel MX-ONE CSTA Proxy Service" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Flexcom MX-ONE CSTA Proxy is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="MXONE_HOST" Value="127.0.0.1" />
+    <Property Id="MXONE_CSTA_PORT" Value="8882" />
+    <Property Id="SIP_LISTEN_PORT" Value="5060" />
+    <Property Id="START_SERVICE" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
+    <Icon Id="ProductIcon" SourceFile="..\..\assets\flexcom_mxone_csta_proxy.ico" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="FlexcomFolder" Name="Flexcom">
+          <Directory Id="INSTALLFOLDER" Name="MXONE CSTA Proxy">
+            <Directory Id="LOGSFOLDER" Name="logs">
+              <Component Id="LogsFolderComponent" Guid="91B29DF3-76D9-4E3C-96F5-F37228104970">
+                <CreateFolder />
+                <RegistryValue
+                  Root="HKLM"
+                  Key="Software\Flexcom\MXONE CSTA Proxy"
+                  Name="LogsFolder"
+                  Type="integer"
+                  Value="1"
+                  KeyPath="yes" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="Flexcom MX-ONE CSTA Proxy" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="ApplicationShortcuts" Guid="9A4E81D6-8EF9-44EF-BA11-F2B1C8E070E1">
+        <Shortcut
+          Id="ConfigureShortcut"
+          Name="Configure"
+          Description="Configure Flexcom MX-ONE CSTA Proxy"
+          Target="[INSTALLFOLDER]config-tool.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="ProductIcon" />
+        <Shortcut
+          Id="StartServiceShortcut"
+          Name="Start Service"
+          Target="[INSTALLFOLDER]start_service.bat"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="ProductIcon" />
+        <Shortcut
+          Id="StopServiceShortcut"
+          Name="Stop Service"
+          Target="[INSTALLFOLDER]stop_service.bat"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="ProductIcon" />
+        <Shortcut
+          Id="RestartServiceShortcut"
+          Name="Restart Service"
+          Target="[INSTALLFOLDER]restart_service.bat"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="ProductIcon" />
+        <Shortcut
+          Id="ViewLogShortcut"
+          Name="View Log"
+          Target="[WindowsFolder]notepad.exe"
+          Arguments="&quot;[INSTALLFOLDER]logs\proxy.log&quot;"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="ProductIcon" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\Flexcom\MXONE CSTA Proxy"
+          Name="Shortcuts"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="Flexcom MX-ONE CSTA Proxy" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="LogsFolderComponent" />
+      <ComponentRef Id="ApplicationShortcuts" />
+    </Feature>
+
+    <CustomAction
+      Id="WriteProxyConfig"
+      Directory="INSTALLFOLDER"
+      Execute="deferred"
+      Impersonate="no"
+      ExeCommand="&quot;[INSTALLFOLDER]write_config.bat&quot; &quot;[INSTALLFOLDER]&quot; &quot;[MXONE_HOST]&quot; &quot;[MXONE_CSTA_PORT]&quot; &quot;[SIP_LISTEN_PORT]&quot;"
+      Return="check" />
+    <CustomAction
+      Id="InstallProxyService"
+      Directory="INSTALLFOLDER"
+      Execute="deferred"
+      Impersonate="no"
+      ExeCommand="&quot;[INSTALLFOLDER]install_service.bat&quot;"
+      Return="check" />
+    <CustomAction
+      Id="StartProxyService"
+      Directory="INSTALLFOLDER"
+      Execute="deferred"
+      Impersonate="no"
+      ExeCommand="&quot;[INSTALLFOLDER]start_service.bat&quot;"
+      Return="check" />
+    <CustomAction
+      Id="StopProxyService"
+      Directory="INSTALLFOLDER"
+      Execute="deferred"
+      Impersonate="no"
+      ExeCommand="&quot;[INSTALLFOLDER]stop_service.bat&quot;"
+      Return="ignore" />
+    <CustomAction
+      Id="UninstallProxyService"
+      Directory="INSTALLFOLDER"
+      Execute="deferred"
+      Impersonate="no"
+      ExeCommand="&quot;[INSTALLFOLDER]uninstall_service.bat&quot;"
+      Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="WriteProxyConfig" After="InstallFiles">NOT Installed</Custom>
+      <Custom Action="InstallProxyService" After="WriteProxyConfig">NOT Installed</Custom>
+      <Custom Action="StartProxyService" After="InstallProxyService">NOT Installed AND START_SERVICE="1"</Custom>
+      <Custom Action="StopProxyService" Before="RemoveFiles">REMOVE="ALL"</Custom>
+      <Custom Action="UninstallProxyService" After="StopProxyService">REMOVE="ALL"</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>
