@@ -122,6 +122,30 @@ mxone-csta-proxy.exe --restart
 mxone-csta-proxy.exe --run-console
 ```
 
+## SIP Status Call
+
+SIP phones may send `INVITE` to a monitored trunk URI on the proxy, for example:
+
+```text
+sip:9336@<proxy-ip>:5060
+```
+
+The proxy answers the call and plays a short status prompt based on the latest
+lamp state:
+
+- `idle`: trunk is free
+- `busy`: trunk is seized or in use
+
+Optional prompt files can be placed in:
+
+```text
+assets\audio\idle.wav
+assets\audio\busy.wav
+```
+
+Recommended audio format is 8000 Hz, mono, 16-bit PCM WAV. If these files are
+not present, the proxy sends a fallback tone.
+
 ## Logs
 
 Default log file:

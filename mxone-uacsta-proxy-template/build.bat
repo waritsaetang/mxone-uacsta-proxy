@@ -33,5 +33,10 @@ if errorlevel 1 exit /b 1
 copy /Y "dist\config-tool.exe" "dist\mxone-csta-proxy\config-tool.exe"
 if errorlevel 1 exit /b 1
 
+if exist "assets\audio" (
+  xcopy /E /I /Y "assets\audio" "dist\mxone-csta-proxy\assets\audio" >nul
+  if errorlevel 1 exit /b 1
+)
+
 echo Build complete: dist\mxone-csta-proxy\mxone-csta-proxy.exe
 endlocal

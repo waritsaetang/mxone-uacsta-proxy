@@ -1,5 +1,5 @@
 #define MyAppName "Flexcom MX-ONE CSTA Proxy"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "Flexcom Co., Ltd."
 #define MyAppExeName "mxone-csta-proxy.exe"
 
@@ -24,6 +24,7 @@ SetupIconFile=..\assets\flexcom_mxone_csta_proxy.ico
 [Files]
 Source: "..\dist\mxone-csta-proxy\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\flexcom_mxone_csta_proxy.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\audio\*"; DestDir: "{app}\assets\audio"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\install_service.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\uninstall_service.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\start_service.bat"; DestDir: "{app}"; Flags: ignoreversion
@@ -106,7 +107,7 @@ begin
   ConfigText :=
     'application:' + #13#10 +
     '  name: Flexcom MX-ONE CSTA Proxy' + #13#10 +
-    '  version: 1.0.0' + #13#10 +
+    '  version: 1.0.1' + #13#10 +
     '' + #13#10 +
     'mxone:' + #13#10 +
     '  host: ' + Trim(ConfigPage.Values[0]) + #13#10 +

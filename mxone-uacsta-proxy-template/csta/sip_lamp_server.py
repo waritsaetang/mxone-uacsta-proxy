@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import logging
+import math
+import random
 import socket
 import threading
 import time
+import wave
 from dataclasses import dataclass
+from pathlib import Path
 from collections.abc import Callable
 
 from .phone_manager import PhoneDeliveryResult, PhoneEndpoint
@@ -62,6 +66,7 @@ class SipLampServer:
         self.registration_expires_seconds = 600
         self.subscription_expires_seconds = 300
         self.refresh_interval_seconds = 60.0
+        self.invite_prompt_seconds = 2.0
 
     def start(self) -> None:
         if self._udp_sock is not None or self._tcp_sock is not None:
@@ -199,6 +204,10 @@ class SipLampServer:
             self._handle_register(message, addr, transport, conn)
         elif message.startswith("SUBSCRIBE"):
             self._handle_subscribe(message, addr, transport, conn)
+        elif message.startswith("INVITE"):
+            self._handle_invite(message, addr, transport, conn)
+        elif message.startswith("OPTIONS"):
+            self._handle_options(message, addr, transport, conn)
 
     def _handle_register(
         self,
@@ -358,6 +367,160 @@ class SipLampServer:
         if result.ok:
             with self._lock:
                 dialog.cseq += 1
+
+    def _handle_options(
+        self,
+        message: str,
+        addr: tuple[str, int],
+        transport: str,
+        conn: socket.socket | None = None,
+    ) -> None:
+        response = (
+            "SIP/2.0 200 OK\r\n"
+            f"{get_header(message, 'Via')}\r\n"
+            f"{get_header(message, 'From')}\r\n"
+            f"{get_header(message, 'To')}\r\n"
+            f"{get_header(message, 'Call-ID')}\r\n"
+            f"{get_header(message, 'CSeq')}\r\n"
+            "Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER, SUBSCRIBE, NOTIFY\r\n"
+            "Accept: application/sdp\r\n"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        )
+        self._send_response(response, addr, transport, conn)
+
+    def _handle_invite(
+        self,
+        message: str,
+        addr: tuple[str, int],
+        transport: str,
+        conn: socket.socket | None = None,
+    ) -> None:
+        trunk_id = _user_from_request_uri(message) or _user_from_to_header(get_header_value(message, "To"))
+        media_ip, media_port = _sdp_audio_endpoint(message, addr[0])
+        if not trunk_id or media_port <= 0:
+            self._send_simple_sip_response("488 Not Acceptable Here", message, addr, transport, conn)
+            LOGGER.warning("SIP INVITE rejected via %s from %s:%s trunk=%s media=%s:%s", transport.upper(), addr[0], addr[1], trunk_id, media_ip, media_port)
+            return
+
+        with self._lock:
+            lamp_state = self._last_lamp_state_by_trunk.get(trunk_id, "idle")
+        prompt_state = "busy" if lamp_state == "seized" else "idle"
+        rtp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rtp_sock.bind((self.listen_ip, 0))
+        local_rtp_port = rtp_sock.getsockname()[1]
+        sdp = _answer_sdp(self.server_ip, local_rtp_port)
+        tagged_to_header = _replace_or_add_tag(
+            get_header_value(message, "To"),
+            _dialog_tag(trunk_id, get_header_value(message, "Call-ID")),
+        )
+        response = (
+            "SIP/2.0 200 OK\r\n"
+            f"{get_header(message, 'Via')}\r\n"
+            f"{get_header(message, 'From')}\r\n"
+            f"To: {tagged_to_header}\r\n"
+            f"{get_header(message, 'Call-ID')}\r\n"
+            f"{get_header(message, 'CSeq')}\r\n"
+            f"Contact: <sip:{trunk_id}@{self.server_ip}:{self.listen_port}>\r\n"
+            "Content-Type: application/sdp\r\n"
+            f"Content-Length: {len(sdp.encode())}\r\n"
+            "\r\n"
+            f"{sdp}"
+        )
+        self._send_response(response, addr, transport, conn)
+        LOGGER.info(
+            "SIP INVITE answered trunk=%s state=%s via %s RTP %s:%s",
+            trunk_id,
+            prompt_state,
+            transport.upper(),
+            media_ip,
+            media_port,
+        )
+        threading.Thread(
+            target=self._play_invite_prompt,
+            args=(rtp_sock, (media_ip, media_port), prompt_state, message, tagged_to_header, addr, transport),
+            daemon=True,
+        ).start()
+
+    def _send_simple_sip_response(
+        self,
+        status: str,
+        message: str,
+        addr: tuple[str, int],
+        transport: str,
+        conn: socket.socket | None = None,
+    ) -> None:
+        response = (
+            f"SIP/2.0 {status}\r\n"
+            f"{get_header(message, 'Via')}\r\n"
+            f"{get_header(message, 'From')}\r\n"
+            f"{get_header(message, 'To')}\r\n"
+            f"{get_header(message, 'Call-ID')}\r\n"
+            f"{get_header(message, 'CSeq')}\r\n"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        )
+        self._send_response(response, addr, transport, conn)
+
+    def _play_invite_prompt(
+        self,
+        rtp_sock: socket.socket,
+        media_addr: tuple[str, int],
+        prompt_state: str,
+        invite_message: str,
+        tagged_to_header: str,
+        sip_addr: tuple[str, int],
+        transport: str,
+    ) -> None:
+        try:
+            packets = _prompt_rtp_packets(prompt_state, self.invite_prompt_seconds)
+            sequence = random.randint(0, 65535)
+            timestamp = random.randint(0, 2_147_000_000)
+            ssrc = random.randint(1, 2_147_483_647)
+            for payload in packets:
+                header = (
+                    bytes([0x80, 0x00])
+                    + sequence.to_bytes(2, "big")
+                    + timestamp.to_bytes(4, "big")
+                    + ssrc.to_bytes(4, "big")
+                )
+                rtp_sock.sendto(header + payload, media_addr)
+                sequence = (sequence + 1) & 0xFFFF
+                timestamp = (timestamp + len(payload)) & 0xFFFFFFFF
+                time.sleep(0.02)
+        except OSError as exc:
+            LOGGER.warning("failed to send SIP INVITE prompt RTP to %s:%s: %s", media_addr[0], media_addr[1], exc)
+        finally:
+            rtp_sock.close()
+        self._send_invite_bye(invite_message, tagged_to_header, sip_addr, transport)
+
+    def _send_invite_bye(
+        self,
+        invite_message: str,
+        tagged_to_header: str,
+        addr: tuple[str, int],
+        transport: str,
+    ) -> None:
+        from_header = get_header_value(invite_message, "From")
+        call_id = get_header_value(invite_message, "Call-ID")
+        request_user = _user_from_request_uri(invite_message) or "status"
+        cseq = _next_dialog_cseq(invite_message)
+        bye = (
+            f"BYE sip:{request_user}@{addr[0]}:{addr[1]} SIP/2.0\r\n"
+            f"Via: SIP/2.0/{transport.upper()} {self.server_ip}:{self.listen_port};branch=z9hG4bKbye{random.randint(100000, 999999)}\r\n"
+            "Max-Forwards: 70\r\n"
+            f"From: {tagged_to_header}\r\n"
+            f"To: {from_header}\r\n"
+            f"Call-ID: {call_id}\r\n"
+            f"CSeq: {cseq} BYE\r\n"
+            f"Contact: <sip:{request_user}@{self.server_ip}:{self.listen_port}>\r\n"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        )
+        try:
+            self._send_notify(bye, addr, transport)
+        except OSError as exc:
+            LOGGER.warning("failed to send SIP BYE after status prompt to %s:%s: %s", addr[0], addr[1], exc)
 
     def _notify(self, dialog: SipDialog, lamp_state: str) -> PhoneDeliveryResult:
         notify = (
@@ -575,6 +738,142 @@ def _dialog_tag(user: str, call_id: str) -> str:
 
 def subsafe(value: str) -> str:
     return value[:24] or "sub"
+
+
+def _user_from_request_uri(message: str) -> str:
+    request_line = message.split("\r\n", 1)[0]
+    parts = request_line.split()
+    if len(parts) < 2 or "sip:" not in parts[1]:
+        return ""
+    uri = parts[1].split("sip:", 1)[1].split(";", 1)[0]
+    if "@" in uri:
+        return uri.split("@", 1)[0]
+    return uri
+
+
+def _sdp_audio_endpoint(message: str, fallback_ip: str) -> tuple[str, int]:
+    body = message.split("\r\n\r\n", 1)[1] if "\r\n\r\n" in message else ""
+    media_ip = fallback_ip
+    media_port = 0
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if line.startswith("c="):
+            parts = line.split()
+            if parts:
+                media_ip = parts[-1]
+        elif line.startswith("m=audio"):
+            parts = line.split()
+            if len(parts) >= 2:
+                media_port = _safe_port(parts[1], 0)
+    return media_ip, media_port
+
+
+def _answer_sdp(server_ip: str, rtp_port: int) -> str:
+    return (
+        "v=0\r\n"
+        f"o=FlexcomMxoneCstaProxy 0 0 IN IP4 {server_ip}\r\n"
+        "s=Flexcom MX-ONE CSTA Proxy\r\n"
+        f"c=IN IP4 {server_ip}\r\n"
+        "t=0 0\r\n"
+        f"m=audio {rtp_port} RTP/AVP 0\r\n"
+        "a=rtpmap:0 PCMU/8000\r\n"
+        "a=sendonly\r\n"
+    )
+
+
+def _prompt_rtp_packets(prompt_state: str, seconds: float) -> list[bytes]:
+    samples = _load_prompt_samples(prompt_state)
+    if not samples:
+        samples = _tone_samples(prompt_state, seconds)
+    packets: list[bytes] = []
+    frame_size = 160
+    for offset in range(0, len(samples), frame_size):
+        frame = samples[offset : offset + frame_size]
+        if len(frame) < frame_size:
+            frame = frame + [0] * (frame_size - len(frame))
+        packets.append(bytes(_linear16_to_ulaw(sample) for sample in frame))
+    return packets
+
+
+def _load_prompt_samples(prompt_state: str) -> list[int]:
+    for base in _prompt_audio_dirs():
+        path = base / f"{prompt_state}.wav"
+        if path.exists():
+            try:
+                return _read_wav_as_8k_mono(path)
+            except (OSError, wave.Error, ValueError) as exc:
+                LOGGER.warning("failed to read SIP prompt audio %s: %s", path, exc)
+    return []
+
+
+def _prompt_audio_dirs() -> list[Path]:
+    here = Path(__file__).resolve()
+    return [
+        Path.cwd() / "assets" / "audio",
+        here.parents[1] / "assets" / "audio",
+        here.parent / "assets" / "audio",
+    ]
+
+
+def _read_wav_as_8k_mono(path: Path) -> list[int]:
+    with wave.open(str(path), "rb") as wav_file:
+        channels = wav_file.getnchannels()
+        sample_width = wav_file.getsampwidth()
+        source_rate = wav_file.getframerate()
+        if sample_width not in {1, 2}:
+            raise ValueError("only 8-bit or 16-bit PCM WAV is supported")
+        frames = wav_file.readframes(wav_file.getnframes())
+    samples: list[int] = []
+    step = sample_width * channels
+    for offset in range(0, len(frames), step):
+        channel_samples: list[int] = []
+        for channel in range(channels):
+            start = offset + channel * sample_width
+            raw = frames[start : start + sample_width]
+            if sample_width == 1:
+                channel_samples.append((raw[0] - 128) << 8)
+            else:
+                channel_samples.append(int.from_bytes(raw, "little", signed=True))
+        samples.append(sum(channel_samples) // len(channel_samples))
+    if source_rate == 8000:
+        return samples
+    ratio = source_rate / 8000
+    output_len = int(len(samples) / ratio)
+    return [samples[min(int(index * ratio), len(samples) - 1)] for index in range(output_len)]
+
+
+def _tone_samples(prompt_state: str, seconds: float) -> list[int]:
+    sample_rate = 8000
+    frequency = 660 if prompt_state == "busy" else 440
+    total = int(sample_rate * seconds)
+    samples: list[int] = []
+    for index in range(total):
+        segment = (index // 800) % 2
+        amplitude = 9000 if segment == 0 else 2500
+        samples.append(int(amplitude * math.sin(2 * math.pi * frequency * index / sample_rate)))
+    return samples
+
+
+def _linear16_to_ulaw(sample: int) -> int:
+    bias = 0x84
+    clip = 32635
+    sample = max(-clip, min(clip, sample))
+    sign = 0x80 if sample < 0 else 0
+    if sample < 0:
+        sample = -sample
+    sample += bias
+    exponent = 7
+    mask = 0x4000
+    while exponent > 0 and not (sample & mask):
+        mask >>= 1
+        exponent -= 1
+    mantissa = (sample >> (exponent + 3)) & 0x0F
+    return (~(sign | (exponent << 4) | mantissa)) & 0xFF
+
+
+def _next_dialog_cseq(message: str) -> int:
+    current = _recovered_notify_cseq(message)
+    return min(current + 1, 2_147_483_647)
 
 
 def _default_server_ip() -> str:
