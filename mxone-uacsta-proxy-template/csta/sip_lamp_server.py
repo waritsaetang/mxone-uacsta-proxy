@@ -28,10 +28,12 @@ class SipDialog:
     call_id: str
     user: str
     appearance_index: int
+    event: str = "call-info"
     transport: str = "udp"
     cseq: int = 1
     expires_at: float = 0.0
     expires_seconds: int = 86400
+    aastra_id: str = ""
 
 
 class SipLampServer:
@@ -129,7 +131,7 @@ class SipLampServer:
             else:
                 LOGGER.warning("failed to NOTIFY SIP dialog %s: %s", key, result.error)
         if not results:
-            LOGGER.info("no SIP call-info SUBSCRIBE dialog yet; lamp state=%s held", lamp_state)
+            LOGGER.info("no SIP lamp SUBSCRIBE dialog yet; lamp state=%s held", lamp_state)
         return results
 
     def notify_trunk(self, trunk_id: str, lamp_state: str) -> list[PhoneDeliveryResult]:
@@ -149,7 +151,7 @@ class SipLampServer:
             else:
                 LOGGER.warning("failed to NOTIFY SIP dialog %s: %s", key, result.error)
         if not results:
-            LOGGER.info("no SIP call-info SUBSCRIBE dialog for trunk=%s; lamp state=%s held", trunk_id, lamp_state)
+            LOGGER.info("no SIP lamp SUBSCRIBE dialog for trunk=%s; lamp state=%s held", trunk_id, lamp_state)
         return results
 
     def _serve_udp(self) -> None:
@@ -237,7 +239,7 @@ class SipLampServer:
             f"Expires: {expires_seconds}\r\n"
             "Server: MX-ONE\r\n"
             "Allow: INVITE, ACK, CANCEL, BYE, NOTIFY, REFER, OPTIONS, UPDATE, PRACK, SUBSCRIBE, INFO, PUBLISH\r\n"
-            "Allow-Events: message-summary, call-info\r\n"
+            "Allow-Events: message-summary, call-info, line-seize\r\n"
             "Content-Length: 0\r\n"
             "\r\n"
         )
@@ -276,14 +278,16 @@ class SipLampServer:
         local_tag = _dialog_tag(user, call_id)
         tagged_to_header = _replace_or_add_tag(to_header, local_tag)
         key = f"{addr[0]}:{user}:{call_id}"
-        is_call_info = event.split(";", 1)[0].strip().lower() == "call-info"
+        event_name = event.split(";", 1)[0].strip().lower()
+        is_call_info = event_name == "call-info"
+        is_line_seize = event_name == "line-seize"
         expires_seconds = _subscription_expires(
             message,
             default=self.subscription_expires_seconds,
             maximum=self.subscription_expires_seconds,
         )
         recovered_in_dialog = False
-        if is_call_info:
+        if is_call_info or is_line_seize:
             with self._lock:
                 existing_dialog = self.dialogs.get(key)
             if existing_dialog is None and _header_has_tag(to_header):
@@ -309,7 +313,7 @@ class SipLampServer:
                     "\r\n"
                 )
                 self._send_response(response, addr, transport, conn)
-                LOGGER.info("removed SIP call-info dialog %s by SUBSCRIBE expires=0", key)
+                LOGGER.info("removed SIP %s dialog %s by SUBSCRIBE expires=0", event_name, key)
                 return
         response = (
             "SIP/2.0 202 Accepted\r\n"
@@ -324,7 +328,7 @@ class SipLampServer:
         )
         self._send_response(response, addr, transport, conn)
         LOGGER.info("SIP SUBSCRIBE %s via %s from %s:%s", event, transport.upper(), addr[0], addr[1])
-        if not is_call_info:
+        if not (is_call_info or is_line_seize):
             return
 
         phone_ip, phone_port = _contact_addr(message, addr)
@@ -345,18 +349,22 @@ class SipLampServer:
                 call_id=call_id,
                 user=user,
                 appearance_index=self._appearance_index(phone_ip, user),
+                event=event_name,
                 transport=transport,
                 cseq=next_cseq,
                 expires_at=time.time() + expires_seconds,
                 expires_seconds=expires_seconds,
+                aastra_id=get_header_value(message, "X-Aastra-Id"),
             )
         LOGGER.info(
-            "stored SIP call-info dialog %s trunk=%s phone=%s:%s appearance=%s",
+            "stored SIP %s dialog %s trunk=%s phone=%s:%s appearance=%s x_aastra_id=%s",
+            event_name,
             key,
             user,
             phone_ip,
             phone_port,
             self.dialogs[key].appearance_index,
+            bool(self.dialogs[key].aastra_id),
         )
         if self.on_trunk_subscribed is not None and user:
             self.on_trunk_subscribed(user)
@@ -523,6 +531,11 @@ class SipLampServer:
             LOGGER.warning("failed to send SIP BYE after status prompt to %s:%s: %s", addr[0], addr[1], exc)
 
     def _notify(self, dialog: SipDialog, lamp_state: str) -> PhoneDeliveryResult:
+        if dialog.event == "line-seize":
+            return self._notify_line_seize(dialog, lamp_state)
+        return self._notify_call_info(dialog, lamp_state)
+
+    def _notify_call_info(self, dialog: SipDialog, lamp_state: str) -> PhoneDeliveryResult:
         notify = (
             f"NOTIFY sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port} SIP/2.0\r\n"
             f"Via: SIP/2.0/{dialog.transport.upper()} {dialog.server_ip}:{self.listen_port};branch=z9hG4bK{dialog.user}{dialog.cseq}\r\n"
@@ -547,6 +560,37 @@ class SipLampServer:
         except OSError as exc:
             return PhoneDeliveryResult(endpoint, ok=False, error=str(exc))
         LOGGER.info("SIP NOTIFY %s sent via %s to %s", lamp_state, dialog.transport.upper(), endpoint.name)
+        return PhoneDeliveryResult(endpoint, ok=True)
+
+    def _notify_line_seize(self, dialog: SipDialog, lamp_state: str) -> PhoneDeliveryResult:
+        x_aastra_id = _line_seize_aastra_id(dialog.aastra_id, lamp_state)
+        headers = ""
+        if x_aastra_id:
+            headers = f"X-Aastra-Id: {x_aastra_id}\r\n"
+        notify = (
+            f"NOTIFY sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port} SIP/2.0\r\n"
+            f"Via: SIP/2.0/{dialog.transport.upper()} {dialog.server_ip}:{self.listen_port};branch=z9hG4bKline{dialog.user}{dialog.cseq}\r\n"
+            "Max-Forwards: 70\r\n"
+            f"From: {dialog.to_header}\r\n"
+            f"To: {dialog.from_header}\r\n"
+            f"Call-ID: {dialog.call_id}\r\n"
+            f"CSeq: {dialog.cseq} NOTIFY\r\n"
+            "Event: line-seize\r\n"
+            f"Subscription-State: active;expires={_remaining_expires(dialog)}\r\n"
+            f"{headers}"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        )
+        endpoint = PhoneEndpoint(
+            name=f"sip:{dialog.user}@{dialog.phone_ip}",
+            url=f"sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port}",
+            method="NOTIFY",
+        )
+        try:
+            self._send_notify(notify, (dialog.phone_ip, dialog.phone_port), dialog.transport)
+        except OSError as exc:
+            return PhoneDeliveryResult(endpoint, ok=False, error=str(exc))
+        LOGGER.info("SIP line-seize NOTIFY %s sent via %s to %s", lamp_state, dialog.transport.upper(), endpoint.name)
         return PhoneDeliveryResult(endpoint, ok=True)
 
     def _appearance_index(self, phone_ip: str, trunk_id: str) -> int:
@@ -874,6 +918,29 @@ def _linear16_to_ulaw(sample: int) -> int:
 def _next_dialog_cseq(message: str) -> int:
     current = _recovered_notify_cseq(message)
     return min(current + 1, 2_147_483_647)
+
+
+def _line_seize_aastra_id(header_value: str, lamp_state: str) -> str:
+    txf_status = "FFFF" if lamp_state == "seized" else "0000"
+    if not header_value:
+        return f'TxfStatus="{txf_status}"'
+    return _replace_header_parameter(header_value, "TxfStatus", txf_status)
+
+
+def _replace_header_parameter(header_value: str, name: str, value: str) -> str:
+    parts = header_value.split()
+    replaced = False
+    output: list[str] = []
+    prefix = name.lower() + "="
+    for part in parts:
+        if part.lower().startswith(prefix):
+            output.append(f'{name}="{value}"')
+            replaced = True
+        else:
+            output.append(part)
+    if not replaced:
+        output.append(f'{name}="{value}"')
+    return " ".join(output)
 
 
 def _default_server_ip() -> str:

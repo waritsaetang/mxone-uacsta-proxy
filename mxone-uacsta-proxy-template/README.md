@@ -124,6 +124,22 @@ mxone-csta-proxy.exe --run-console
 
 ## SIP Status Call
 
+For Mitel/Aastra phones that send proprietary line status subscriptions, the
+proxy also accepts:
+
+```text
+SUBSCRIBE sip:<trunk>@<proxy-ip>:5060
+Event: line-seize
+X-Aastra-Id: ...
+```
+
+This `line-seize` subscription starts the same MX-ONE monitor as `call-info`.
+The proxy sends `NOTIFY Event: line-seize` back to the phone and updates
+`X-Aastra-Id` `TxfStatus` from the latest lamp state:
+
+- `TxfStatus="0000"`: trunk is idle/free
+- `TxfStatus="FFFF"`: trunk is seized/busy
+
 SIP phones may send `INVITE` to a monitored trunk URI on the proxy, for example:
 
 ```text
