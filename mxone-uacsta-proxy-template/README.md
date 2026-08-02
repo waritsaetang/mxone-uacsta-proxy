@@ -133,21 +133,29 @@ Event: line-seize
 X-Aastra-Id: ...
 ```
 
-This `line-seize` subscription starts the same MX-ONE monitor as `call-info`.
-The proxy sends `NOTIFY Event: line-seize` back to the phone and updates
-`X-Aastra-Id` `TxfStatus` from the latest lamp state:
+This `line-seize` subscription starts the same MX-ONE monitor as `call-info`
+and is also used as the button-press trigger for the status prompt. The proxy
+sends `NOTIFY Event: line-seize` back to the phone and updates `X-Aastra-Id`
+`TxfStatus` from the latest lamp state:
 
 - `TxfStatus="0000"`: trunk is idle/free
 - `TxfStatus="FFFF"`: trunk is seized/busy
 
-SIP phones may send `INVITE` to a monitored trunk URI on the proxy, for example:
+After a `line-seize` button press, the proxy places a short SIP call back to
+the phone:
 
 ```text
-sip:9336@<proxy-ip>:5060
+Phone SUBSCRIBE Event: line-seize
+Proxy 202 Accepted
+Proxy NOTIFY Event: line-seize
+Proxy INVITE sip:<trunk>@<phone-ip>:<phone-port>
+Phone 200 OK + SDP
+Proxy ACK
+Proxy RTP status prompt
+Proxy BYE
 ```
 
-The proxy answers the call and plays a short status prompt based on the latest
-lamp state:
+The status prompt is based on the latest lamp state:
 
 - `idle`: trunk is free
 - `busy`: trunk is seized or in use

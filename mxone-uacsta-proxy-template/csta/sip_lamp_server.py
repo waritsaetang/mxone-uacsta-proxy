@@ -69,6 +69,8 @@ class SipLampServer:
         self.subscription_expires_seconds = 300
         self.refresh_interval_seconds = 60.0
         self.invite_prompt_seconds = 2.0
+        self.line_seize_invite_prompt_enabled = True
+        self.line_seize_invite_timeout_seconds = 3.0
 
     def start(self) -> None:
         if self._udp_sock is not None or self._tcp_sock is not None:
@@ -375,6 +377,12 @@ class SipLampServer:
         if result.ok:
             with self._lock:
                 dialog.cseq += 1
+        if is_line_seize and self.line_seize_invite_prompt_enabled and expires_seconds > 0:
+            threading.Thread(
+                target=self._call_phone_status_prompt,
+                args=(dialog, last_state),
+                daemon=True,
+            ).start()
 
     def _handle_options(
         self,
@@ -481,26 +489,88 @@ class SipLampServer:
         transport: str,
     ) -> None:
         try:
-            packets = _prompt_rtp_packets(prompt_state, self.invite_prompt_seconds)
-            sequence = random.randint(0, 65535)
-            timestamp = random.randint(0, 2_147_000_000)
-            ssrc = random.randint(1, 2_147_483_647)
-            for payload in packets:
-                header = (
-                    bytes([0x80, 0x00])
-                    + sequence.to_bytes(2, "big")
-                    + timestamp.to_bytes(4, "big")
-                    + ssrc.to_bytes(4, "big")
-                )
-                rtp_sock.sendto(header + payload, media_addr)
-                sequence = (sequence + 1) & 0xFFFF
-                timestamp = (timestamp + len(payload)) & 0xFFFFFFFF
-                time.sleep(0.02)
+            _send_prompt_rtp(rtp_sock, media_addr, prompt_state, self.invite_prompt_seconds)
         except OSError as exc:
             LOGGER.warning("failed to send SIP INVITE prompt RTP to %s:%s: %s", media_addr[0], media_addr[1], exc)
         finally:
             rtp_sock.close()
         self._send_invite_bye(invite_message, tagged_to_header, sip_addr, transport)
+
+    def _call_phone_status_prompt(self, dialog: SipDialog, lamp_state: str) -> None:
+        if dialog.transport != "udp":
+            LOGGER.info("skip line-seize status prompt INVITE for non-UDP dialog transport=%s", dialog.transport)
+            return
+        prompt_state = "busy" if lamp_state == "seized" else "idle"
+        sip_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rtp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sip_sock.bind((self.listen_ip, 0))
+            sip_sock.settimeout(self.line_seize_invite_timeout_seconds)
+            rtp_sock.bind((self.listen_ip, 0))
+            local_sip_port = sip_sock.getsockname()[1]
+            local_rtp_port = rtp_sock.getsockname()[1]
+            call_id = f"status-{int(time.time() * 1000)}-{random.randint(100000, 999999)}"
+            branch = f"z9hG4bKstatus{random.randint(100000, 999999)}"
+            from_tag = f"pycall{random.randint(100000, 999999)}"
+            from_header = f"<sip:status@{self.server_ip}:{local_sip_port}>;tag={from_tag}"
+            to_header = f"<sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port}>"
+            sdp = _answer_sdp(self.server_ip, local_rtp_port)
+            invite = _outbound_invite_message(
+                user=dialog.user,
+                phone_ip=dialog.phone_ip,
+                phone_port=dialog.phone_port,
+                server_ip=self.server_ip,
+                local_sip_port=local_sip_port,
+                call_id=call_id,
+                branch=branch,
+                from_header=from_header,
+                to_header=to_header,
+                sdp=sdp,
+            )
+            sip_addr = (dialog.phone_ip, dialog.phone_port)
+            sip_sock.sendto(invite.encode(), sip_addr)
+            LOGGER.info("SIP line-seize status INVITE sent to %s:%s trunk=%s state=%s", dialog.phone_ip, dialog.phone_port, dialog.user, prompt_state)
+
+            response = _recv_matching_sip_response(sip_sock, call_id, "INVITE")
+            if not response.startswith("SIP/2.0 200"):
+                LOGGER.warning("SIP line-seize status INVITE rejected trunk=%s response=%s", dialog.user, response.splitlines()[0] if response else "timeout")
+                return
+            media_ip, media_port = _sdp_audio_endpoint(response, dialog.phone_ip)
+            if media_port <= 0:
+                LOGGER.warning("SIP line-seize status INVITE has no RTP endpoint trunk=%s", dialog.user)
+                return
+            remote_to_header = get_header_value(response, "To") or to_header
+            ack = _outbound_ack_message(
+                user=dialog.user,
+                phone_ip=dialog.phone_ip,
+                phone_port=dialog.phone_port,
+                server_ip=self.server_ip,
+                local_sip_port=local_sip_port,
+                call_id=call_id,
+                from_header=from_header,
+                to_header=remote_to_header,
+            )
+            sip_sock.sendto(ack.encode(), sip_addr)
+            _send_prompt_rtp(rtp_sock, (media_ip, media_port), prompt_state, self.invite_prompt_seconds)
+            bye = _outbound_bye_message(
+                user=dialog.user,
+                phone_ip=dialog.phone_ip,
+                phone_port=dialog.phone_port,
+                server_ip=self.server_ip,
+                local_sip_port=local_sip_port,
+                call_id=call_id,
+                from_header=from_header,
+                to_header=remote_to_header,
+            )
+            sip_sock.sendto(bye.encode(), sip_addr)
+            LOGGER.info("SIP line-seize status prompt completed trunk=%s state=%s", dialog.user, prompt_state)
+        except socket.timeout:
+            LOGGER.warning("SIP line-seize status INVITE timed out trunk=%s phone=%s:%s", dialog.user, dialog.phone_ip, dialog.phone_port)
+        except OSError as exc:
+            LOGGER.warning("SIP line-seize status INVITE failed trunk=%s phone=%s:%s: %s", dialog.user, dialog.phone_ip, dialog.phone_port, exc)
+        finally:
+            sip_sock.close()
+            rtp_sock.close()
 
     def _send_invite_bye(
         self,
@@ -823,6 +893,154 @@ def _answer_sdp(server_ip: str, rtp_port: int) -> str:
         "a=rtpmap:0 PCMU/8000\r\n"
         "a=sendonly\r\n"
     )
+
+
+def _outbound_invite_message(
+    *,
+    user: str,
+    phone_ip: str,
+    phone_port: int,
+    server_ip: str,
+    local_sip_port: int,
+    call_id: str,
+    branch: str,
+    from_header: str,
+    to_header: str,
+    sdp: str,
+) -> str:
+    return (
+        f"INVITE sip:{user}@{phone_ip}:{phone_port} SIP/2.0\r\n"
+        f"Via: SIP/2.0/UDP {server_ip}:{local_sip_port};branch={branch}\r\n"
+        "Max-Forwards: 70\r\n"
+        f"From: {from_header}\r\n"
+        f"To: {to_header}\r\n"
+        f"Call-ID: {call_id}\r\n"
+        "CSeq: 1 INVITE\r\n"
+        f"Contact: <sip:status@{server_ip}:{local_sip_port}>\r\n"
+        "Allow: ACK, BYE, CANCEL, OPTIONS\r\n"
+        "Content-Type: application/sdp\r\n"
+        f"Content-Length: {len(sdp.encode())}\r\n"
+        "\r\n"
+        f"{sdp}"
+    )
+
+
+def _outbound_ack_message(
+    *,
+    user: str,
+    phone_ip: str,
+    phone_port: int,
+    server_ip: str,
+    local_sip_port: int,
+    call_id: str,
+    from_header: str,
+    to_header: str,
+) -> str:
+    return _outbound_dialog_request(
+        method="ACK",
+        cseq=1,
+        user=user,
+        phone_ip=phone_ip,
+        phone_port=phone_port,
+        server_ip=server_ip,
+        local_sip_port=local_sip_port,
+        call_id=call_id,
+        from_header=from_header,
+        to_header=to_header,
+    )
+
+
+def _outbound_bye_message(
+    *,
+    user: str,
+    phone_ip: str,
+    phone_port: int,
+    server_ip: str,
+    local_sip_port: int,
+    call_id: str,
+    from_header: str,
+    to_header: str,
+) -> str:
+    return _outbound_dialog_request(
+        method="BYE",
+        cseq=2,
+        user=user,
+        phone_ip=phone_ip,
+        phone_port=phone_port,
+        server_ip=server_ip,
+        local_sip_port=local_sip_port,
+        call_id=call_id,
+        from_header=from_header,
+        to_header=to_header,
+    )
+
+
+def _outbound_dialog_request(
+    *,
+    method: str,
+    cseq: int,
+    user: str,
+    phone_ip: str,
+    phone_port: int,
+    server_ip: str,
+    local_sip_port: int,
+    call_id: str,
+    from_header: str,
+    to_header: str,
+) -> str:
+    return (
+        f"{method} sip:{user}@{phone_ip}:{phone_port} SIP/2.0\r\n"
+        f"Via: SIP/2.0/UDP {server_ip}:{local_sip_port};branch=z9hG4bK{method.lower()}{random.randint(100000, 999999)}\r\n"
+        "Max-Forwards: 70\r\n"
+        f"From: {from_header}\r\n"
+        f"To: {to_header}\r\n"
+        f"Call-ID: {call_id}\r\n"
+        f"CSeq: {cseq} {method}\r\n"
+        f"Contact: <sip:status@{server_ip}:{local_sip_port}>\r\n"
+        "Content-Length: 0\r\n"
+        "\r\n"
+    )
+
+
+def _recv_matching_sip_response(sock: socket.socket, call_id: str, method: str) -> str:
+    deadline = time.time() + 3.0
+    last_response = ""
+    while time.time() < deadline:
+        data, _addr = sock.recvfrom(65535)
+        response = data.decode(errors="ignore")
+        if get_header_value(response, "Call-ID") != call_id:
+            continue
+        cseq = get_header_value(response, "CSeq")
+        if method.upper() not in cseq.upper():
+            continue
+        last_response = response
+        if response.startswith("SIP/2.0 1"):
+            continue
+        return response
+    return last_response
+
+
+def _send_prompt_rtp(
+    rtp_sock: socket.socket,
+    media_addr: tuple[str, int],
+    prompt_state: str,
+    seconds: float,
+) -> None:
+    packets = _prompt_rtp_packets(prompt_state, seconds)
+    sequence = random.randint(0, 65535)
+    timestamp = random.randint(0, 2_147_000_000)
+    ssrc = random.randint(1, 2_147_483_647)
+    for payload in packets:
+        header = (
+            bytes([0x80, 0x00])
+            + sequence.to_bytes(2, "big")
+            + timestamp.to_bytes(4, "big")
+            + ssrc.to_bytes(4, "big")
+        )
+        rtp_sock.sendto(header + payload, media_addr)
+        sequence = (sequence + 1) & 0xFFFF
+        timestamp = (timestamp + len(payload)) & 0xFFFFFFFF
+        time.sleep(0.02)
 
 
 def _prompt_rtp_packets(prompt_state: str, seconds: float) -> list[bytes]:
