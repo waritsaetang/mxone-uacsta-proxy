@@ -156,8 +156,9 @@ Proxy BYE
 ```
 
 The outbound status `INVITE` uses the same trunk user as the line key, with the
-proxy IP/port in `From` and `Contact`, for example
-`sip:3010010001@<proxy-ip>:5060`.
+proxy IP/port in `To`, `From`, and `Contact`, for example
+`sip:3010010001@<proxy-ip>:5060`. The request URI still uses the phone Contact
+address so the packet is routed directly to the SIP phone.
 
 The status prompt is based on the latest lamp state:
 

@@ -513,7 +513,7 @@ class SipLampServer:
             branch = f"z9hG4bKstatus{random.randint(100000, 999999)}"
             from_tag = f"pycall{random.randint(100000, 999999)}"
             from_header = f"<sip:{dialog.user}@{self.server_ip}:{self.listen_port}>;tag={from_tag}"
-            to_header = f"<sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port}>"
+            to_header = f"<sip:{dialog.user}@{self.server_ip}:{self.listen_port}>"
             sdp = _answer_sdp(self.server_ip, local_rtp_port)
             invite = _outbound_invite_message(
                 user=dialog.user,
