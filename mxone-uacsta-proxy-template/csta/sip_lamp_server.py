@@ -512,7 +512,7 @@ class SipLampServer:
             call_id = f"status-{int(time.time() * 1000)}-{random.randint(100000, 999999)}"
             branch = f"z9hG4bKstatus{random.randint(100000, 999999)}"
             from_tag = f"pycall{random.randint(100000, 999999)}"
-            from_header = f"<sip:status@{self.server_ip}:{local_sip_port}>;tag={from_tag}"
+            from_header = f"<sip:{dialog.user}@{self.server_ip}:{self.listen_port}>;tag={from_tag}"
             to_header = f"<sip:{dialog.user}@{dialog.phone_ip}:{dialog.phone_port}>"
             sdp = _answer_sdp(self.server_ip, local_rtp_port)
             invite = _outbound_invite_message(
@@ -520,6 +520,7 @@ class SipLampServer:
                 phone_ip=dialog.phone_ip,
                 phone_port=dialog.phone_port,
                 server_ip=self.server_ip,
+                contact_port=self.listen_port,
                 local_sip_port=local_sip_port,
                 call_id=call_id,
                 branch=branch,
@@ -545,6 +546,7 @@ class SipLampServer:
                 phone_ip=dialog.phone_ip,
                 phone_port=dialog.phone_port,
                 server_ip=self.server_ip,
+                contact_port=self.listen_port,
                 local_sip_port=local_sip_port,
                 call_id=call_id,
                 from_header=from_header,
@@ -557,6 +559,7 @@ class SipLampServer:
                 phone_ip=dialog.phone_ip,
                 phone_port=dialog.phone_port,
                 server_ip=self.server_ip,
+                contact_port=self.listen_port,
                 local_sip_port=local_sip_port,
                 call_id=call_id,
                 from_header=from_header,
@@ -901,6 +904,7 @@ def _outbound_invite_message(
     phone_ip: str,
     phone_port: int,
     server_ip: str,
+    contact_port: int,
     local_sip_port: int,
     call_id: str,
     branch: str,
@@ -916,7 +920,7 @@ def _outbound_invite_message(
         f"To: {to_header}\r\n"
         f"Call-ID: {call_id}\r\n"
         "CSeq: 1 INVITE\r\n"
-        f"Contact: <sip:status@{server_ip}:{local_sip_port}>\r\n"
+        f"Contact: <sip:{user}@{server_ip}:{contact_port}>\r\n"
         "Allow: ACK, BYE, CANCEL, OPTIONS\r\n"
         "Content-Type: application/sdp\r\n"
         f"Content-Length: {len(sdp.encode())}\r\n"
@@ -931,6 +935,7 @@ def _outbound_ack_message(
     phone_ip: str,
     phone_port: int,
     server_ip: str,
+    contact_port: int,
     local_sip_port: int,
     call_id: str,
     from_header: str,
@@ -943,6 +948,7 @@ def _outbound_ack_message(
         phone_ip=phone_ip,
         phone_port=phone_port,
         server_ip=server_ip,
+        contact_port=contact_port,
         local_sip_port=local_sip_port,
         call_id=call_id,
         from_header=from_header,
@@ -956,6 +962,7 @@ def _outbound_bye_message(
     phone_ip: str,
     phone_port: int,
     server_ip: str,
+    contact_port: int,
     local_sip_port: int,
     call_id: str,
     from_header: str,
@@ -968,6 +975,7 @@ def _outbound_bye_message(
         phone_ip=phone_ip,
         phone_port=phone_port,
         server_ip=server_ip,
+        contact_port=contact_port,
         local_sip_port=local_sip_port,
         call_id=call_id,
         from_header=from_header,
@@ -983,6 +991,7 @@ def _outbound_dialog_request(
     phone_ip: str,
     phone_port: int,
     server_ip: str,
+    contact_port: int,
     local_sip_port: int,
     call_id: str,
     from_header: str,
@@ -996,7 +1005,7 @@ def _outbound_dialog_request(
         f"To: {to_header}\r\n"
         f"Call-ID: {call_id}\r\n"
         f"CSeq: {cseq} {method}\r\n"
-        f"Contact: <sip:status@{server_ip}:{local_sip_port}>\r\n"
+        f"Contact: <sip:{user}@{server_ip}:{contact_port}>\r\n"
         "Content-Length: 0\r\n"
         "\r\n"
     )

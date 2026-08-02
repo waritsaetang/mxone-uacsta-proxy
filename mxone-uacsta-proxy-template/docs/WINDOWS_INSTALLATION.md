@@ -38,7 +38,7 @@ logs\
 ```yaml
 application:
   name: Flexcom MX-ONE CSTA Proxy
-  version: 1.0.3
+  version: 1.0.4
 
 mxone:
   host: <MXONE_IP_FROM_INSTALLER>

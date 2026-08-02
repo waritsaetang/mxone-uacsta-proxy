@@ -86,7 +86,7 @@ The generated file contains:
 ```yaml
 application:
   name: Flexcom MX-ONE CSTA Proxy
-  version: 1.0.3
+  version: 1.0.4
 
 mxone:
   host: <MXONE_HOST>

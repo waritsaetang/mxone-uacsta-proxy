@@ -155,6 +155,10 @@ Proxy RTP status prompt
 Proxy BYE
 ```
 
+The outbound status `INVITE` uses the same trunk user as the line key, with the
+proxy IP/port in `From` and `Contact`, for example
+`sip:3010010001@<proxy-ip>:5060`.
+
 The status prompt is based on the latest lamp state:
 
 - `idle`: trunk is free

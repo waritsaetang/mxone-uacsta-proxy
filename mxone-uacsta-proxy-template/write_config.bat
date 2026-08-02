@@ -15,7 +15,7 @@ if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 (
   echo application:
   echo   name: Flexcom MX-ONE CSTA Proxy
-  echo   version: 1.0.3
+  echo   version: 1.0.4
   echo.
   echo mxone:
   echo   host: %MXONE_HOST%
